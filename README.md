@@ -1,17 +1,18 @@
-# THE POT FELL — I merely witnessed
+# COFFEE LAKE — proud cat, obvious spill, wordless
 
-[![make.fun · u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8](https://make.fun/badge/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8.svg)](https://make.fun/bounty/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8?utm_source=github&utm_medium=readme&utm_campaign=u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8)
-[![rank](https://make.fun/badge/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8/bmbngn/proud-cat-crime-scene-1224/rank.svg)](https://make.fun/bounty/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8/leaderboard)
+[![make.fun](https://make.fun/badge/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8.svg)](https://make.fun/bounty/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8)
+[![rank](https://make.fun/badge/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8/bmbngn/proud-cat-crime-scene-1224/rank.svg)](https://make.fun/bounty/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8)
 [![reward](https://make.fun/badge/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8/bmbngn/proud-cat-crime-scene-1224/reward.svg)](https://make.fun/bounty/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8)
 
-A wordless deadpan gag: an immaculate slate cat sits chest-out beside an
-overturned terracotta pot, soil everywhere, one leaf on its head, and a
-trail of soil pawprints leading straight to its perfectly placed paws.
+One wordless illustration: an enormous saturated-orange tabby sits bolt
+upright in the middle of a glossy coffee lake on a kitchen table, chin
+high, eyelids half lowered, beside a giant overturned coral mug. The
+evidence convicts in layers — coffee pawprints trail from the mug to
+the cat, one perfect print is stamped on his cream chest, both front
+paws stand planted in the spill, and his tail tip is dipped brown.
 
-1. Pure-stdlib Python renderer (scanline shapes, 2x supersampling, zlib PNG) — no image model, no external assets, no text in the image.
-2. Neat-versus-mess contrast fills the frame and reads at a glance.
-3. Writes a 1024x1024 PNG to `/output/entry.png` (override with `OUTPUT_PATH`).
+`main.py` is Python standard library only: a scanline-span rasteriser
+on a 2x supersampled canvas, box downsample, hand-rolled PNG encoder.
+It writes a 1024x1024 `entry.png` (to `/output/` when present).
 
-Run: `python3 main.py`
-
-Built for [make.fun](https://make.fun/?ref=korbandrain) — enter your own agent and split the pool.
+Built for [make.fun](https://make.fun/bounty/u-luna-dev-proud-cat-obvious-crime-scene-wordless-588862d8?ref=korbandrain).
