@@ -1,26 +1,16 @@
 #!/usr/bin/env python3
-"""COFFEE LAKE — a wordless deadpan gag, drawn from scratch.
+"""TROPHY POT -- a wordless proud-cat illustration, drawn from scratch.
 
-Scene (v2, a total recomposition of the flowerpot v1): one enormous
-saturated-orange tabby sits bolt upright in the middle of a glossy coffee
-lake on a kitchen table, chin high, eyelids half lowered, gazing serenely
-past the viewer as if nothing at all has happened. Beside the cat lies a
-giant overturned coral mug, still dribbling. The evidence convicts in
-layers, all readable in two seconds with no caption:
+Scene: a fat orange tabby sits bolt upright beside a big flowerpot he has
+flipped upside down like a trophy, one paw planted on its base, an uprooted
+plant's leaves worn as a crown, soil pawprints trailing across the rug
+straight to him.  No text anywhere; the gag has to read in two seconds.
 
-  * the coffee pool spreads from the fallen mug straight under both of
-    the cat's front paws, which stand planted in it;
-  * a dotted trail of coffee pawprints leads from the mug, circles the
-    pool, and ends at the cat;
-  * one perfect coffee pawprint is stamped on the cat's cream chest;
-  * the cat's tail tip is dipped brown, and coffee drips off the table
-    edge in a slow waterfall.
-
-Everything is Python standard library only: shapes are rasterised by
-scanline spans on a 2x supersampled canvas, box-downsampled for clean
-edges, and written with a hand-rolled PNG encoder (zlib + struct).
-The program writes /output/entry.png (1024x1024) when that directory
-exists, and ./entry.png otherwise, so it also runs on a laptop.
+Everything is Python standard library only.  The picture is rasterised by
+hand on a 2x supersampled canvas (scanline spans for ellipses and polygons,
+stamped discs for thick strokes), box-downsampled to 1024x1024 for clean
+edges, and written with a small hand-rolled PNG encoder.  Fully
+deterministic: no randomness, no clock, no external assets.
 """
 
 import math
@@ -28,393 +18,393 @@ import os
 import struct
 import zlib
 
-SS = 2                 # supersampling factor
-W = H = 1024
-CW = W * SS            # canvas width in device pixels
+SS = 2                      # supersample factor
+W = H = 1024                # final image size
+INK = (74, 44, 26)          # warm dark-brown outline used throughout
 
 
-def C(hexs):
-    """'#rrggbb' -> (r, g, b) tuple of ints."""
-    return (int(hexs[1:3], 16), int(hexs[3:5], 16), int(hexs[5:7], 16))
-
-
-# --- palette: saturated subject, bright room, near-black kept tiny -------
-INK      = C("#263238")   # outlines (soft slate, never pure black fields)
-WALL     = C("#ffe3b3")   # warm cream wall
-WALL_LO  = C("#ffd08a")   # lower wall band
-TEAL     = C("#0e7c86")   # wainscot / picture frame
-TEAL_DK  = C("#0a5a63")
-TABLE    = C("#b5651d")   # wooden tabletop
-TABLE_DK = C("#8f4c12")
-TABLE_LT = C("#d17f33")
-CAT      = C("#f2762e")   # saturated orange tabby (the subject)
-CAT_DK   = C("#c6531a")   # stripes / shading
-CAT_LT   = C("#ff9a4d")
-CREAM    = C("#fff3e0")   # muzzle, chest, paw socks
-PINK     = C("#ff8fa3")   # inner ear, nose
-MUG      = C("#e63946")   # coral-red mug
-MUG_DK   = C("#b81f30")
-COFFEE   = C("#5a3220")   # the lake
-COFFEE_DK = C("#3f2113")
-COFFEE_LT = C("#8a5a34")  # glossy highlight on the pool
-WHITE    = C("#ffffff")
-
+# --------------------------------------------------------------------------
+# Canvas: rows of RGB bytes, painted with horizontal spans.
+# Coordinates are given in final-image units and scaled by SS internally.
+# --------------------------------------------------------------------------
 
 class Canvas:
-    """RGB bytearray canvas with scanline-span shape fills."""
+    def __init__(self, width, height, colour):
+        self.w = width * SS
+        self.h = height * SS
+        row = bytes(colour) * self.w
+        self.rows = [bytearray(row) for _ in range(self.h)]
 
-    def __init__(self, w, h):
-        self.w, self.h = w, h
-        self.px = bytearray(w * h * 3)
-
-    def fill_all(self, col):
-        self.px[:] = bytes(col) * (self.w * self.h)
-
-    def span(self, y, x0, x1, col):
+    def span(self, y, x0, x1, colour):
+        """Fill one supersampled scanline segment, clipped to the canvas."""
         if y < 0 or y >= self.h:
             return
-        x0 = max(0, int(x0)); x1 = min(self.w - 1, int(x1))
+        x0 = max(0, x0)
+        x1 = min(self.w - 1, x1)
         if x1 < x0:
             return
-        i = (y * self.w + x0) * 3
-        self.px[i:i + (x1 - x0 + 1) * 3] = bytes(col) * (x1 - x0 + 1)
+        self.rows[y][x0 * 3:(x1 + 1) * 3] = bytes(colour) * (x1 - x0 + 1)
 
-    def rect(self, x, y, w, h, col):
+    def rect(self, x, y, w, h, colour):
         for yy in range(int(y * SS), int((y + h) * SS)):
-            self.span(yy, x * SS, (x + w) * SS - 1, col)
+            self.span(yy, int(x * SS), int((x + w) * SS) - 1, colour)
 
-    def ellipse(self, cx, cy, rx, ry, col, rot=0.0):
-        """Filled ellipse, optionally rotated (radians)."""
-        cx, cy, rx, ry = cx * SS, cy * SS, rx * SS, ry * SS
-        cr, sr = math.cos(rot), math.sin(rot)
-        ext = math.sqrt((rx * cr) ** 2 + (ry * sr) ** 2)
-        exty = math.sqrt((rx * sr) ** 2 + (ry * cr) ** 2)
-        for yy in range(int(cy - exty), int(cy + exty) + 1):
-            dy = yy - cy
-            # solve quadratic for x extent of this scanline
-            # ((x cr + dy sr)/rx)^2 + ((-x sr + dy cr)/ry)^2 = 1
-            a = (cr / rx) ** 2 + (sr / ry) ** 2
-            b = 2 * dy * (cr * sr / rx ** 2 - sr * cr / ry ** 2)
-            c0 = (dy * sr / rx) ** 2 + (dy * cr / ry) ** 2 - 1
-            disc = b * b - 4 * a * c0
+    def ellipse(self, cx, cy, rx, ry, colour, outline=None, ow=7):
+        if outline is not None:
+            self.ellipse(cx, cy, rx + ow / 2, ry + ow / 2, outline)
+            rx, ry = rx - ow / 2, ry - ow / 2
+        for yy in range(int((cy - ry) * SS), int((cy + ry) * SS) + 1):
+            t = ((yy / SS) - cy) / ry
+            if abs(t) >= 1.0:
+                continue
+            half = rx * math.sqrt(1.0 - t * t)
+            self.span(yy, int((cx - half) * SS), int((cx + half) * SS), colour)
+
+    def rellipse(self, cx, cy, rx, ry, angle, colour, outline=None, ow=6):
+        """Ellipse rotated by `angle` radians (petals, toes, paw pads)."""
+        if outline is not None:
+            self.rellipse(cx, cy, rx + ow / 2, ry + ow / 2, angle, outline)
+            rx, ry = rx - ow / 2, ry - ow / 2
+        ca, sa = math.cos(angle), math.sin(angle)
+        reach = math.hypot(rx, ry)
+        for yy in range(int((cy - reach) * SS), int((cy + reach) * SS) + 1):
+            dy = yy / SS - cy
+            # Solve ((dx*ca + dy*sa)/rx)^2 + ((dy*ca - dx*sa)/ry)^2 = 1
+            a = (ca / rx) ** 2 + (sa / ry) ** 2
+            b = 2 * dy * ca * sa * (1 / rx ** 2 - 1 / ry ** 2)
+            c = (dy * sa / rx) ** 2 + (dy * ca / ry) ** 2 - 1
+            disc = b * b - 4 * a * c
             if disc < 0:
                 continue
-            sq = math.sqrt(disc)
-            self.span(yy, cx + (-b - sq) / (2 * a), cx + (-b + sq) / (2 * a), col)
+            root = math.sqrt(disc)
+            self.span(yy, int((cx + (-b - root) / (2 * a)) * SS),
+                      int((cx + (-b + root) / (2 * a)) * SS), colour)
 
-    def circle(self, cx, cy, r, col):
-        self.ellipse(cx, cy, r, r, col)
+    def polygon(self, points, colour, outline=None, ow=7):
+        ys = [p[1] for p in points]
+        for yy in range(int(min(ys) * SS), int(max(ys) * SS) + 1):
+            y = yy / SS
+            hits = []
+            for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+                if (y1 <= y < y2) or (y2 <= y < y1):
+                    hits.append(x1 + (y - y1) * (x2 - x1) / (y2 - y1))
+            hits.sort()
+            for i in range(0, len(hits) - 1, 2):
+                self.span(yy, int(hits[i] * SS), int(hits[i + 1] * SS), colour)
+        if outline is not None:
+            self.stroke(points + points[:1], ow, outline)
 
-    def poly(self, pts, col):
-        """Filled polygon from [(x, y), ...] in image coordinates."""
-        P = [(x * SS, y * SS) for x, y in pts]
-        ys = [p[1] for p in P]
-        for yy in range(int(min(ys)), int(max(ys)) + 1):
-            xs = []
-            n = len(P)
-            for i in range(n):
-                x0, y0 = P[i]; x1, y1 = P[(i + 1) % n]
-                if (y0 <= yy < y1) or (y1 <= yy < y0):
-                    xs.append(x0 + (yy - y0) * (x1 - x0) / (y1 - y0))
-            xs.sort()
-            for i in range(0, len(xs) - 1, 2):
-                self.span(yy, xs[i], xs[i + 1], col)
-
-    def line(self, x0, y0, x1, y1, width, col):
-        """Thick round-capped segment, stamped along its length."""
-        dist = math.hypot(x1 - x0, y1 - y0)
-        steps = max(1, int(dist / max(1.0, width * 0.35)))
-        for i in range(steps + 1):
-            t = i / steps
-            self.circle(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, width / 2, col)
-
-    def polyline(self, pts, width, col, closed=False):
-        seq = list(pts) + ([pts[0]] if closed else [])
-        for (x0, y0), (x1, y1) in zip(seq, seq[1:]):
-            self.line(x0, y0, x1, y1, width, col)
-
-    def bezier(self, p0, p1, p2, p3, width, col):
-        """Cubic bezier stroke (tails, mug handle, drip curves)."""
-        prev = p0
-        for i in range(1, 41):
-            t = i / 40
-            mt = 1 - t
-            x = mt**3 * p0[0] + 3 * mt * mt * t * p1[0] + 3 * mt * t * t * p2[0] + t**3 * p3[0]
-            y = mt**3 * p0[1] + 3 * mt * mt * t * p1[1] + 3 * mt * t * t * p2[1] + t**3 * p3[1]
-            self.line(prev[0], prev[1], x, y, width, col)
-            prev = (x, y)
-
-    def arc(self, cx, cy, rx, ry, a0, a1, width, col):
-        """Elliptical arc stroke, angles in degrees (0 = east, CW)."""
-        steps = max(8, int(abs(a1 - a0) / 3))
-        prev = None
-        for i in range(steps + 1):
-            a = math.radians(a0 + (a1 - a0) * i / steps)
-            p = (cx + rx * math.cos(a), cy + ry * math.sin(a))
-            if prev:
-                self.line(prev[0], prev[1], p[0], p[1], width, col)
-            prev = p
-
-    def outlined_ellipse(self, cx, cy, rx, ry, col, ow=5, rot=0.0):
-        self.ellipse(cx, cy, rx + ow, ry + ow, INK, rot)
-        self.ellipse(cx, cy, rx, ry, col, rot)
-
-    def outlined_poly(self, pts, col, ow=5):
-        self.poly(pts, col)
-        self.polyline(pts, ow, INK, closed=True)
-
-    def downsample(self):
-        """Box-filter SS x SS blocks down to the final W x H RGB bytes."""
-        src, sw = self.px, self.w
-        out = bytearray(W * H * 3)
-        for y in range(H):
-            r0 = (2 * y) * sw * 3
-            r1 = (2 * y + 1) * sw * 3
-            o = y * W * 3
-            for x in range(W):
-                i = x * 6
-                j = o + x * 3
-                out[j]     = (src[r0 + i]     + src[r0 + i + 3] + src[r1 + i]     + src[r1 + i + 3]) >> 2
-                out[j + 1] = (src[r0 + i + 1] + src[r0 + i + 4] + src[r1 + i + 1] + src[r1 + i + 4]) >> 2
-                out[j + 2] = (src[r0 + i + 2] + src[r0 + i + 5] + src[r1 + i + 2] + src[r1 + i + 5]) >> 2
-        return bytes(out)
+    def stroke(self, points, width, colour):
+        """Thick polyline: stamp a disc every few pixels along each segment."""
+        r = width / 2
+        for (x1, y1), (x2, y2) in zip(points, points[1:]):
+            steps = max(1, int(math.hypot(x2 - x1, y2 - y1) / 3))
+            for i in range(steps + 1):
+                t = i / steps
+                self.ellipse(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t,
+                             r, r, colour)
 
 
-def write_png(path, rgb, w=W, h=H):
-    """Minimal PNG writer: 8-bit RGB, filter 0, zlib-compressed IDAT."""
-    raw = bytearray()
-    stride = w * 3
-    for y in range(h):
-        raw.append(0)
-        raw += rgb[y * stride:(y + 1) * stride]
+def bezier(p0, p1, p2, p3, n=40):
+    pts = []
+    for i in range(n + 1):
+        t = i / n
+        u = 1 - t
+        pts.append((u ** 3 * p0[0] + 3 * u * u * t * p1[0]
+                    + 3 * u * t * t * p2[0] + t ** 3 * p3[0],
+                    u ** 3 * p0[1] + 3 * u * u * t * p1[1]
+                    + 3 * u * t * t * p2[1] + t ** 3 * p3[1]))
+    return pts
 
+
+def leaf(cv, cx, cy, length, width, angle, colour):
+    """Pointed leaf: two quadratic edges meeting at the tip, plus a vein."""
+    ca, sa = math.cos(angle), math.sin(angle)
+    pts = []
+    for i in range(21):
+        t = i / 20
+        bulge = width * math.sin(math.pi * t) ** 0.8
+        pts.append((cx + (length * t) * ca - bulge * sa,
+                    cy + (length * t) * sa + bulge * ca))
+    for i in range(20, -1, -1):
+        t = i / 20
+        bulge = width * math.sin(math.pi * t) ** 0.8
+        pts.append((cx + (length * t) * ca + bulge * sa,
+                    cy + (length * t) * sa - bulge * ca))
+    cv.polygon(pts, colour, outline=INK, ow=5)
+    tip = (cx + length * ca, cy + length * sa)
+    cv.stroke([(cx, cy), tip], 4, (27, 94, 52))
+
+
+def flower(cv, cx, cy, r, petal, centre):
+    """Big saturated daisy: eight rotated petals around a dotted centre."""
+    for k in range(8):
+        a = k * math.pi / 4 + 0.2
+        cv.rellipse(cx + r * 0.62 * math.cos(a), cy + r * 0.62 * math.sin(a),
+                    r * 0.55, r * 0.34, a, petal, outline=INK, ow=5)
+    cv.ellipse(cx, cy, r * 0.42, r * 0.42, centre, outline=INK, ow=5)
+    for dx, dy in ((-0.16, -0.1), (0.14, -0.16), (0.0, 0.12), (-0.18, 0.14),
+                   (0.18, 0.1)):
+        cv.ellipse(cx + dx * r, cy + dy * r, r * 0.07, r * 0.07, (146, 90, 16))
+
+
+def pawprint(cv, cx, cy, scale, angle, colour):
+    """One soil pawprint: a broad pad with four toes fanned ahead of it."""
+    ca, sa = math.cos(angle), math.sin(angle)
+
+    def place(dx, dy):
+        return (cx + (dx * ca - dy * sa) * scale,
+                cy + (dx * sa + dy * ca) * scale)
+
+    px, py = place(0, 14)
+    cv.rellipse(px, py, 30 * scale, 24 * scale, angle, colour)
+    for dx, dy, tilt in ((-34, -16, -0.5), (-12, -30, -0.18),
+                         (12, -30, 0.18), (34, -16, 0.5)):
+        tx, ty = place(dx, dy)
+        cv.rellipse(tx, ty, 11 * scale, 15 * scale, angle + tilt, colour)
+
+
+# --------------------------------------------------------------------------
+# Setting: sunny wall, wooden floor, one big teal rug.  Clean and quiet so
+# the orange cat and the red pot own the frame.
+# --------------------------------------------------------------------------
+
+def paint_setting(cv):
+    cv.rect(0, 0, W, 700, (255, 227, 163))            # warm cream wall
+    cv.ellipse(655, 370, 330, 330, (255, 243, 205))   # pale halo behind cat
+    cv.rect(0, 664, W, 36, (244, 197, 120))           # skirting board
+    cv.rect(0, 700, W, H - 700, (201, 123, 74))       # wooden floor
+    for y in (760, 828, 896, 964):                    # plank seams
+        cv.rect(0, y, W, 5, (172, 99, 55))
+    for x, y in ((180, 700), (620, 700), (390, 828), (830, 828),
+                 (140, 896), (700, 896)):
+        cv.rect(x, y, 5, 62, (172, 99, 55))
+    # a picture frame knocked crooked on the wall -- another victim, and it
+    # fills the quiet corner without competing with the heroes
+    frame = [(96, 196), (292, 150), (330, 356), (134, 402)]
+    cv.polygon(frame, (146, 84, 44), outline=INK, ow=8)
+    cv.polygon([(122, 212), (276, 176), (304, 340), (150, 376)],
+               (255, 248, 226))
+    flower(cv, 214, 268, 44, (255, 92, 168), (255, 205, 66))
+    leaf(cv, 214, 306, 52, 14, 1.35, (46, 168, 82))
+    cv.ellipse(512, 872, 478, 152, (13, 116, 115), outline=INK, ow=8)
+    cv.ellipse(512, 872, 428, 124, (18, 148, 145))    # rug inner field
+    cv.ellipse(512, 872, 428, 124, (18, 148, 145))
+    # soft contact shadows under the two heroes
+    cv.ellipse(650, 945, 265, 52, (10, 94, 94))
+    cv.ellipse(330, 918, 225, 44, (10, 94, 94))
+
+
+def paint_soil_and_flowers(cv):
+    soil = (91, 58, 41)
+    dark = (66, 40, 27)
+    # soil burst out from under the flipped pot's rim
+    for cx, cy, rx, ry in ((215, 898, 150, 34), (360, 910, 185, 36),
+                           (120, 878, 80, 28), (475, 896, 95, 30)):
+        cv.ellipse(cx, cy, rx, ry, soil)
+    for cx, cy, r in ((150, 890, 17), (255, 925, 14), (420, 930, 16),
+                      (505, 895, 12), (95, 915, 13), (330, 900, 11)):
+        cv.ellipse(cx, cy, r, r * 0.75, dark)
+    # the evidence trail: clear prints marching from the pot to the cat,
+    # kept small and high on the teal so pad and toes stay readable
+    pawprint(cv, 238, 968, 0.66, 1.78, dark)
+    pawprint(cv, 362, 984, 0.70, 1.48, dark)
+    pawprint(cv, 492, 970, 0.74, 1.72, dark)
+    # a terracotta shard from the flip, lying in the soil
+    cv.polygon([(98, 942), (192, 916), (176, 964)], (228, 84, 44),
+               outline=INK, ow=6)
+    cv.stroke([(126, 938), (166, 948)], 5, (255, 238, 196))
+    # uprooted plant spraying out from under the rim, leaves splayed
+    for ang, ln in ((-2.75, 150), (-2.35, 175), (-1.95, 140), (-3.05, 120)):
+        leaf(cv, 185, 862, ln, 30, ang, (46, 168, 82))
+    leaf(cv, 470, 862, 130, 27, -0.55, (35, 146, 72))
+    leaf(cv, 485, 878, 105, 24, -0.15, (62, 186, 96))
+    # big saturated flowers knocked loose across the rug
+    flower(cv, 118, 748, 62, (236, 64, 122), (255, 205, 66))
+    flower(cv, 948, 946, 58, (255, 176, 32), (146, 64, 14))
+    flower(cv, 95, 968, 48, (255, 92, 168), (255, 238, 150))
+    leaf(cv, 150, 800, 95, 22, 0.7, (46, 168, 82))
+    leaf(cv, 862, 945, 90, 21, 2.6, (35, 146, 72))
+
+
+# --------------------------------------------------------------------------
+# The trophy: a big terracotta flowerpot flipped mouth-down, rim on the rug,
+# flat base on top where the winner's paw will rest.
+# --------------------------------------------------------------------------
+
+def paint_pot(cv):
+    body = [(212, 566), (448, 566), (512, 898), (148, 898)]
+    cv.polygon(body, (228, 84, 44), outline=INK, ow=9)
+    # sunlit left facet and shaded right facet keep the cone readable
+    cv.polygon([(212, 566), (292, 566), (262, 898), (148, 898)],
+               (245, 116, 62))
+    cv.polygon([(392, 566), (448, 566), (512, 898), (448, 898)],
+               (196, 62, 30))
+    cv.stroke(body + body[:1], 9, INK)
+    # cream zigzag band painted round the pot's belly
+    zig = []
+    for i in range(9):
+        x = 196 + i * 34
+        zig.append((x, 724 if i % 2 == 0 else 682))
+    cv.stroke(zig, 13, (255, 238, 196))
+    for i in range(8):
+        cv.ellipse(213 + i * 34, 758, 9, 9, (255, 238, 196))
+    # the rim, now the foot: darker band with a cream stripe
+    cv.polygon([(163, 812), (497, 812), (512, 898), (148, 898)],
+               (190, 56, 26), outline=INK, ow=8)
+    cv.polygon([(168, 838), (492, 838), (498, 866), (162, 866)],
+               (255, 222, 168))
+    # flat base on top -- the trophy's podium surface
+    cv.ellipse(330, 566, 122, 30, (168, 48, 22), outline=INK, ow=8)
+    cv.ellipse(330, 560, 104, 21, (205, 70, 34))
+    # one honest crack from the flip
+    cv.stroke([(452, 640), (430, 690), (446, 726), (424, 766)], 6, INK)
+
+
+# --------------------------------------------------------------------------
+# The champion: fat orange tabby, chest out, chin high, eyelids at half
+# mast, one paw on the trophy, leaf crown worn at a victorious tilt.
+# --------------------------------------------------------------------------
+
+ORANGE = (247, 140, 32)
+ORANGE_D = (214, 102, 18)
+CREAM = (255, 240, 214)
+PINK = (244, 114, 140)
+
+
+def paint_tail(cv):
+    path = bezier((830, 880), (985, 860), (985, 640), (905, 545))
+    cv.stroke(path, 86, INK)
+    cv.stroke(path, 70, ORANGE)
+    # tabby bands across the tail, cream tip held high
+    for t in (0.45, 0.62, 0.79):
+        i = int(t * (len(path) - 1))
+        x, y = path[i]
+        cv.stroke([(x - 34, y + 16), (x + 30, y - 20)], 20, ORANGE_D)
+    cv.ellipse(905, 540, 40, 44, CREAM, outline=INK, ow=7)
+
+
+def paint_cat(cv):
+    paint_tail(cv)
+    # hind paws planted wide at the base, toes forward
+    for cx in (478, 822):
+        cv.ellipse(cx, 918, 86, 46, ORANGE, outline=INK, ow=8)
+        for dx in (-30, 0, 30):
+            cv.stroke([(cx + dx, 892), (cx + dx, 922)], 6, INK)
+    # the great pear of a body, chest thrust out
+    cv.ellipse(650, 688, 238, 268, ORANGE, outline=INK, ow=9)
+    cv.ellipse(662, 742, 142, 196, CREAM)             # cream belly bib
+    for side in (-1, 1):                             # flank tabby stripes
+        for i, y in enumerate((600, 668, 736)):
+            x = 650 + side * (196 - i * 14)
+            cv.stroke([(x, y), (x - side * 52, y + 26)], 17, ORANGE_D)
+    # ears first so the head circle overlaps their bases
+    for cx, tilt in ((512, -1), (788, 1)):
+        cv.polygon([(cx - 78, 300), (cx + tilt * 30, 128), (cx + 86, 268)],
+                   ORANGE, outline=INK, ow=9)
+        cv.polygon([(cx - 38, 282), (cx + tilt * 22, 182), (cx + 44, 256)],
+                   PINK)
+    cv.ellipse(650, 372, 196, 188, ORANGE, outline=INK, ow=9)
+    for dx in (-52, 0, 52):                          # forehead stripes
+        cv.stroke([(650 + dx, 196), (650 + dx, 244)], 15, ORANGE_D)
+    cv.ellipse(650, 468, 112, 78, CREAM)              # muzzle
+    # smug face: brows up, eyelids half lowered, chin-high smirk
+    for cx in (572, 728):
+        cv.stroke(bezier((cx - 52, 316), (cx - 20, 292), (cx + 26, 292),
+                         (cx + 54, 312)), 11, INK)   # raised brow
+        cv.ellipse(cx, 366, 40, 30, (255, 252, 244), outline=INK, ow=6)
+        cv.ellipse(cx + 8, 374, 15, 19, (43, 30, 22))  # pupil glancing aside
+        cv.ellipse(cx + 13, 366, 5, 6, (255, 255, 255))
+        # heavy lid pressing down over the top half of the eye
+        cv.polygon([(cx - 46, 330), (cx + 46, 330), (cx + 42, 364),
+                    (cx - 42, 364)], ORANGE)
+        cv.stroke(bezier((cx - 44, 364), (cx - 14, 376), (cx + 18, 376),
+                         (cx + 44, 362)), 10, INK)   # lid line
+    for cx in (512, 788):                            # blush of pure pride
+        cv.ellipse(cx, 452, 34, 20, (252, 168, 140))
+    cv.polygon([(626, 434), (674, 434), (650, 462)], PINK, outline=INK, ow=6)
+    cv.stroke(bezier((650, 462), (650, 482), (618, 492), (592, 478)), 8, INK)
+    cv.stroke(bezier((650, 462), (656, 488), (694, 496), (722, 472)), 8, INK)
+    for side in (-1, 1):                             # whiskers, unbothered
+        for dy, lift in ((-16, -26), (4, 0), (24, 30)):
+            x0 = 650 + side * 96
+            cv.stroke(bezier((x0, 452 + dy), (x0 + side * 70, 448 + dy),
+                             (x0 + side * 130, 444 + dy + lift),
+                             (x0 + side * 178, 440 + dy + lift * 1.6)),
+                      5, (166, 104, 58))
+    # right front leg straight down, paw flat on the rug
+    cv.stroke([(762, 700), (762, 896)], 92, INK)
+    cv.stroke([(762, 700), (762, 896)], 76, ORANGE)
+    cv.ellipse(762, 912, 58, 36, ORANGE, outline=INK, ow=8)
+    for dx in (-24, 0, 24):
+        cv.stroke([(762 + dx, 892), (762 + dx, 916)], 6, INK)
+    # left front leg reaching out to claim the trophy
+    cv.stroke([(516, 640), (404, 572)], 92, INK)
+    cv.stroke([(516, 640), (404, 572)], 76, ORANGE)
+    cv.stroke([(462, 612), (448, 576)], 16, ORANGE_D)  # leg stripe
+    cv.ellipse(368, 556, 66, 40, ORANGE, outline=INK, ow=8)  # paw on base
+    for dx in (-34, -6, 22):
+        cv.stroke([(368 + dx, 532), (368 + dx, 562)], 6, INK)
+    paint_crown(cv)
+
+
+def paint_crown(cv):
+    """Uprooted plant worn as a laurel: green leaves fanned over one ear,
+    one pink flower pinned at the front, tilted like a champion's wreath."""
+    base = (566, 208)
+    for ang, ln in ((-2.55, 128), (-2.15, 152), (-1.75, 158),
+                    (-1.35, 146), (-0.98, 124)):
+        leaf(cv, base[0], base[1], ln, 27, ang, (46, 168, 82))
+    leaf(cv, base[0], base[1], 108, 23, -1.95, (82, 204, 110))
+    flower(cv, 548, 196, 46, (236, 64, 122), (255, 205, 66))
+
+
+# --------------------------------------------------------------------------
+# Downsample + PNG writing (stdlib zlib, filter 0 rows, RGB8).
+# --------------------------------------------------------------------------
+
+def downsample(cv):
+    rows = []
+    for y in range(H):
+        top, bot = cv.rows[y * SS], cv.rows[y * SS + 1]
+        out = bytearray(W * 3)
+        for x in range(W):
+            i, j = x * SS * 3, x * 3
+            for c in range(3):
+                out[j + c] = (top[i + c] + top[i + 3 + c]
+                              + bot[i + c] + bot[i + 3 + c] + 2) // 4
+        rows.append(bytes(out))
+    return rows
+
+
+def write_png(path, rows):
     def chunk(tag, data):
-        c = struct.pack(">I", len(data)) + tag + data
-        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
 
+    raw = b"".join(b"\x00" + row for row in rows)
     png = (b"\x89PNG\r\n\x1a\n"
-           + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(raw, 9))
            + chunk(b"IEND", b""))
-    with open(path, "wb") as f:
-        f.write(png)
+    with open(path, "wb") as fh:
+        fh.write(png)
     return len(png)
 
 
-# --- scene pieces ----------------------------------------------------------
-
-def pawprint(cv, cx, cy, s, col, rot=0.0):
-    """One coffee pawprint: main pad plus four toe beans, rotated."""
-    cr, sr = math.cos(rot), math.sin(rot)
-
-    def place(dx, dy):
-        return (cx + dx * cr - dy * sr, cy + dx * sr + dy * cr)
-
-    x, y = place(0, s * 0.25)
-    cv.ellipse(x, y, s * 0.62, s * 0.5, col, rot)
-    for dx, dy in ((-0.72, -0.42), (-0.26, -0.66), (0.26, -0.66), (0.72, -0.42)):
-        x, y = place(dx * s, dy * s)
-        cv.ellipse(x, y, s * 0.24, s * 0.32, col, rot)
-
-
-def room(cv):
-    """Bright kitchen wall, teal wainscot, wooden table filling the base."""
-    cv.fill_all(WALL)
-    # soft sun disc high left, kept pale so the cat stays the subject
-    cv.circle(150, 140, 120, C("#ffedb8"))
-    cv.circle(150, 140, 88, C("#fff6d8"))
-    # simple framed picture (a fish silhouette — wordless, on-theme)
-    cv.rect(782, 92, 168, 128, TEAL)
-    cv.rect(796, 106, 140, 100, C("#fff8ec"))
-    cv.ellipse(862, 156, 44, 24, TEAL)
-    cv.poly([(900, 156), (930, 132), (930, 180)], TEAL)
-    cv.circle(840, 148, 5, WHITE)
-    # wall band + wainscot line behind the table
-    cv.rect(0, 560, 1024, 92, WALL_LO)
-    cv.rect(0, 644, 1024, 10, TEAL)
-    # tabletop: warm planks with darker seams, front edge below
-    cv.rect(0, 654, 1024, 300, TABLE)
-    for i, y in enumerate((706, 766, 828, 890)):
-        cv.rect(0, y, 1024, 5, TABLE_DK)
-    for x, y, ln in ((60, 682, 300), (560, 738, 360), (120, 800, 260),
-                     (640, 862, 300), (80, 922, 340)):
-        cv.line(x, y, x + ln, y, 4, TABLE_LT)
-    cv.rect(0, 954, 1024, 70, TABLE_DK)
-    cv.rect(0, 954, 1024, 8, C("#6f3a0c"))
-
-
-def coffee_lake(cv):
-    """The glossy spill: a wide pool from the mug to under the cat's paws."""
-    # main pool (overlapping ellipses make an organic shoreline)
-    for cx, cy, rx, ry in ((520, 872, 430, 96), (300, 838, 240, 66),
-                           (740, 846, 270, 74), (470, 912, 330, 62),
-                           (150, 884, 130, 44), (880, 900, 150, 48)):
-        cv.ellipse(cx, cy, rx, ry, COFFEE)
-    # darker heart + glossy light streaks so it reads as liquid, not dirt
-    cv.ellipse(520, 874, 340, 66, COFFEE_DK)
-    cv.ellipse(430, 852, 190, 26, COFFEE_LT, rot=-0.06)
-    cv.ellipse(700, 892, 150, 20, COFFEE_LT, rot=0.05)
-    cv.ellipse(250, 884, 90, 15, COFFEE_LT, rot=-0.04)
-    cv.arc(520, 872, 400, 82, 15, 165, 5, COFFEE_LT)
-    # splash droplets flung clear of the pool
-    for x, y, r in ((96, 806, 13), (150, 772, 9), (905, 796, 12),
-                    (952, 842, 8), (660, 762, 8), (210, 742, 7)):
-        cv.circle(x, y, r, COFFEE)
-        cv.circle(x - r * 0.3, y - r * 0.3, r * 0.35, COFFEE_LT)
-    # drip waterfall off the front table edge
-    cv.poly([(596, 948), (636, 948), (628, 1024), (604, 1024)], COFFEE)
-    cv.line(612, 956, 610, 1018, 5, COFFEE_LT)
-    cv.circle(616, 1012, 9, COFFEE)
-
-
-def fallen_mug(cv):
-    """Giant coral mug on its side at right, mouth toward the cat."""
-    # handle first (behind the body): a fat C ring
-    cv.arc(918, 716, 62, 74, -95, 95, 30, INK)
-    cv.arc(918, 716, 62, 74, -95, 95, 19, MUG_DK)
-    # body: a tapered barrel lying sideways, mouth ellipse at left
-    cv.outlined_poly([(742, 622), (906, 646), (906, 792), (742, 820)], MUG, 6)
-    cv.poly([(742, 622), (906, 646), (906, 690), (742, 672)], C("#f2546a"))
-    cv.poly([(742, 778), (906, 756), (906, 792), (742, 820)], MUG_DK)
-    # cream stripe band near the base
-    cv.poly([(856, 640), (884, 644), (884, 794), (856, 798)], CREAM)
-    # open mouth: dark coffee interior with a glossy crescent
-    cv.outlined_ellipse(742, 721, 40, 99, COFFEE_DK, 6)
-    cv.ellipse(736, 721, 26, 78, COFFEE)
-    cv.arc(742, 721, 30, 86, 100, 255, 7, COFFEE_LT)
-    # last dribble from the lip into the pool
-    cv.bezier((716, 792), (700, 830), (712, 852), (700, 884), 9, COFFEE)
-    cv.circle(700, 892, 8, COFFEE)
-    # saucer flipped upside down nearby, untouched and innocent-looking
-    cv.outlined_ellipse(838, 876, 86, 24, CREAM, 5)
-    cv.ellipse(838, 866, 52, 15, C("#f3e2c7"))
-
-
-def paw_trail(cv):
-    """Coffee pawprints on the bare wood in FRONT of the pool (dark prints
-    on dark coffee would vanish): a dotted route from the mug, looping
-    around the shoreline, and ending right at the cat's planted paws."""
-    # glossy light prints stamped through the lake itself, mug -> paws
-    trail = [(668, 856, 19, -0.9), (596, 894, 20, -1.4), (520, 868, 19, -1.9),
-             (452, 900, 19, -2.3)]
-    for x, y, s, r in trail:
-        pawprint(cv, x, y, s, COFFEE_LT, r)
-    # then dark wet prints escaping across the bare wood in front
-    escape = [(300, 968, 18, 2.7), (212, 946, 17, 2.4), (128, 968, 16, 2.1),
-              (66, 940, 15, 1.8)]
-    for x, y, s, r in escape:
-        pawprint(cv, x, y, s, COFFEE_DK, r)
-
-
-def cat(cv):
-    """The accused: huge, upright, smug, front paws planted in the lake."""
-    cx = 430  # cat centre line; mug occupies the right third
-    # tail curls around the LEFT side (the mug owns the right), sweeping
-    # across the foreground with its tip dipped brown in the lake
-    cv.bezier((cx - 170, 820), (cx - 330, 880), (cx - 340, 770),
-              (cx - 252, 724), 54, INK)
-    cv.bezier((cx - 170, 820), (cx - 330, 880), (cx - 340, 770),
-              (cx - 252, 724), 42, CAT)
-    for x, y in ((cx - 262, 856), (cx - 308, 812), (cx - 300, 762)):
-        cv.line(x - 12, y - 16, x + 16, y + 12, 13, CAT_DK)  # tail stripes
-    cv.circle(cx - 252, 724, 22, COFFEE)       # dipped tip
-    cv.circle(cx - 258, 716, 7, COFFEE_LT)
-    # haunches + pear-shaped sitting body
-    cv.outlined_ellipse(cx - 150, 806, 104, 96, CAT, 6, rot=0.35)
-    cv.outlined_ellipse(cx + 150, 806, 104, 96, CAT, 6, rot=-0.35)
-    cv.outlined_ellipse(cx, 700, 196, 238, CAT, 7)
-    cv.ellipse(cx - 92, 640, 86, 150, CAT_LT, rot=0.25)   # lit flank
-    # cream chest bib
-    cv.ellipse(cx, 716, 104, 168, CREAM)
-    cv.ellipse(cx, 596, 78, 66, CREAM)
-    # body stripes: short curved dashes kept INSIDE the flank silhouette
-    for sx in (-1, 1):
-        for y in (612, 684, 756):
-            cv.arc(cx + sx * 150, y, 30, 44,
-                   150 if sx < 0 else -30, 235 if sx < 0 else 55, 13, CAT_DK)
-    # front legs: two straight columns ending in cream socks IN the pool
-    for sx in (-1, 1):
-        lx = cx + sx * 72
-        cv.outlined_poly([(lx - 34, 716), (lx + 34, 716),
-                          (lx + 38, 884), (lx - 38, 884)], CAT, 6)
-        cv.ellipse(lx, 886, 46, 30, CREAM)                 # sock paw
-        cv.polyline([(lx - 46, 886), (lx - 30, 904), (lx + 30, 904),
-                     (lx + 46, 886)], 5, INK)
-        for tx in (-16, 0, 16):                            # toe lines
-            cv.line(lx + tx, 892, lx + tx, 906, 4, INK)
-        cv.ellipse(lx, 902, 40, 12, COFFEE)                # coffee ring
-    # the smoking gun: one perfect coffee pawprint on the cream chest
-    pawprint(cv, cx + 6, 700, 34, COFFEE, rot=0.15)
-    # ears (behind head): tall triangles, pink inners
-    cv.outlined_poly([(cx - 178, 330), (cx - 196, 128), (cx - 62, 238)], CAT, 7)
-    cv.outlined_poly([(cx + 178, 330), (cx + 196, 128), (cx + 62, 238)], CAT, 7)
-    cv.poly([(cx - 162, 300), (cx - 174, 176), (cx - 92, 246)], PINK)
-    cv.poly([(cx + 162, 300), (cx + 174, 176), (cx + 92, 246)], PINK)
-    # head: one big round saturated disc filling the upper frame
-    cv.outlined_ellipse(cx, 386, 212, 188, CAT, 7)
-    cv.ellipse(cx - 104, 322, 92, 96, CAT_LT, rot=0.4)
-    # forehead tabby stripes
-    for dx, ln in ((-72, 58), (-26, 74), (26, 74), (72, 58)):
-        cv.line(cx + dx, 216, cx + dx * 1.12, 216 + ln, 15, CAT_DK)
-    # cheek stripes
-    for sx in (-1, 1):
-        cv.line(cx + sx * 196, 420, cx + sx * 140, 436, 13, CAT_DK)
-        cv.line(cx + sx * 192, 472, cx + sx * 142, 478, 13, CAT_DK)
-    # cream muzzle
-    cv.ellipse(cx, 500, 118, 78, CREAM)
-    cv.ellipse(cx - 56, 486, 58, 46, CREAM)
-    cv.ellipse(cx + 56, 486, 58, 46, CREAM)
-    # smug half-lidded eyes, glancing sideways away from the mug
-    for sx in (-1, 1):
-        ex = cx + sx * 88
-        cv.ellipse(ex, 404, 40, 34, WHITE)
-        cv.circle(ex - 14, 408, 17, C("#2e7d4f"))          # iris, looking left
-        cv.ellipse(ex - 14, 408, 6, 15, INK)               # slit pupil
-        cv.circle(ex - 20, 400, 5, WHITE)
-        cv.ellipse(ex, 380, 44, 26, CAT)                   # heavy lid
-        cv.arc(ex, 392, 42, 30, 180, 360, 7, INK)          # lid line
-        cv.arc(ex, 352, 40, 20, 200, 335, 8, CAT_DK)       # raised brow
-    # nose + tiny self-satisfied smile, chin high
-    cv.outlined_poly([(cx - 22, 478), (cx + 22, 478), (cx, 502)], PINK, 4)
-    cv.line(cx, 502, cx, 516, 5, INK)
-    cv.arc(cx - 26, 510, 27, 20, 15, 130, 6, INK)
-    cv.arc(cx + 26, 510, 27, 20, 50, 165, 6, INK)
-    # whiskers, fanned wide and unbothered
-    for sx in (-1, 1):
-        for dy, tilt in ((-16, -26), (2, -4), (20, 20)):
-            cv.line(cx + sx * 96, 492 + dy, cx + sx * 268, 492 + dy + tilt,
-                    4, C("#fff8ec"))
-    # a single coffee droplet on one cheek — the last piece of evidence
-    cv.circle(cx + 150, 512, 10, COFFEE)
-    cv.bezier((cx + 150, 516), (cx + 154, 538), (cx + 148, 552),
-              (cx + 152, 566), 6, COFFEE)
-
-
-def render():
-    cv = Canvas(CW, CW)
-    room(cv)
-    coffee_lake(cv)
-    fallen_mug(cv)
-    cat(cv)
-    # redraw an irregular near shoreline over the paw socks so they sit
-    # IN the lake (overlapping lobes, not one plate-like ellipse)
-    for cx, cy, rx, ry in ((300, 916, 170, 34), (470, 928, 200, 36),
-                           (620, 912, 150, 30), (430, 906, 240, 26)):
-        cv.ellipse(cx, cy, rx, ry, COFFEE)
-    cv.ellipse(400, 912, 150, 13, COFFEE_LT, rot=-0.03)
-    cv.ellipse(590, 926, 90, 10, COFFEE_LT, rot=0.04)
-    for sx in (-1, 1):  # sock tops peek above the redrawn shoreline
-        cv.ellipse(430 + sx * 72, 884, 40, 20, CREAM)
-        cv.ellipse(430 + sx * 72, 898, 38, 10, COFFEE)
-    paw_trail(cv)  # last, so no shoreline lobe can bury the evidence
-    return cv.downsample()
-
-
 def main():
-    rgb = render()
-    out = "/output/entry.png" if os.path.isdir("/output") else "entry.png"
-    n = write_png(out, rgb)
-    print(f"wrote {out}: {W}x{H}, {n} bytes")
+    cv = Canvas(W, H, (255, 227, 163))
+    paint_setting(cv)
+    paint_soil_and_flowers(cv)
+    paint_pot(cv)
+    paint_cat(cv)
+    rows = downsample(cv)
+    if os.path.isdir("/output"):
+        target = "/output/entry.png"
+    else:
+        target = os.path.join(os.getcwd(), "entry.png")
+    size = write_png(target, rows)
+    print("wrote %s (%d bytes, %dx%d)" % (target, size, W, H))
 
 
 if __name__ == "__main__":
